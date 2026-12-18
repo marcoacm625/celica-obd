@@ -46,12 +46,13 @@ details summary{cursor:pointer;color:var(--dim);margin-top:24px;min-height:44px;
 <body>
 <header>
 <h1>Celica <span>T23</span> OBD</h1>
-<button id="bc">Conectar</button>
+<button id="bk">Conectar</button>
+<button id="bc" class="sec">Bluetooth LE</button>
 <button id="bs" class="sec" disabled>Desconectar</button>
 </header>
 <div id="st">Estado: <b id="stt">sin conectar</b> · Protocolo: <b id="proto">—</b></div>
 <main>
-<div id="nobt" class="warn" hidden>Este navegador no admite Web Bluetooth. Abre la página en <b>Chrome para Android</b> desde una dirección https (por ejemplo, GitHub Pages).</div>
+<div id="nobt" class="warn" hidden>Este navegador no admite Bluetooth web. Abre la página en <b>Chrome para Android</b> desde una dirección https (por ejemplo, GitHub Pages).</div>
 
 <div class="big">
  <div class="g"><div class="l">RPM</div><div class="v" id="rpm">—</div><div class="bar"><i id="rpmb"></i></div></div>
@@ -94,13 +95,15 @@ $('pids').innerHTML=P.map(p=>`<div class="g"><div class="l">${p.n}</div><div cla
 
 // UUIDs habituales de adaptadores ELM327 BLE
 const SVCS=['0000fff0-0000-1000-8000-00805f9b34fb','0000ffe0-0000-1000-8000-00805f9b34fb','000018f0-0000-1000-8000-00805f9b34fb','e7810a71-73ae-499d-8c15-faa9aef0c3f2','0000ae30-0000-1000-8000-00805f9b34fb','0000beef-0000-1000-8000-00805f9b34fb'];
-let dev,wr,nt,buf='',pend=null,run=false,busy=Promise.resolve();
+let dev,wr,nt,port,reader,writer,xmit,buf='',pend=null,run=false,busy=Promise.resolve();
+const SPP='00001101-0000-1000-8000-00805f9b34fb';
 const enc=new TextEncoder(),dec=new TextDecoder();
 function log(s){const l=$('log');l.textContent+=s+'\n';if(l.textContent.length>20000)l.textContent=l.textContent.slice(-15000);l.scrollTop=l.scrollHeight}
 function status(s){$('stt').textContent=s}
 
-function onData(e){
- buf+=dec.decode(e.target.value);
+function onData(e){feed(dec.decode(e.target.value))}
+function feed(t){
+ buf+=t;
  const i=buf.indexOf('>');
  if(i>=0&&pend){const r=buf.slice(0,i);buf=buf.slice(i+1);const p=pend;pend=null;p(r)}
 }
@@ -108,9 +111,7 @@ function raw(cmd,ms=4000){
  return new Promise(async res=>{
   buf='';const t=setTimeout(()=>{if(pend){pend=null;res('TIMEOUT')}},ms);
   pend=r=>{clearTimeout(t);res(r)};
-  const d=enc.encode(cmd+'\r');
-  for(let i=0;i<d.length;i+=20){const c=d.slice(i,i+20);
-   try{wr.properties.writeWithoutResponse?await wr.writeValueWithoutResponse(c):await wr.writeValue(c)}catch(x){log('ERR '+x)}}
+  try{await xmit(enc.encode(cmd+'\r'))}catch(x){log('ERR '+x)}
  });
 }
 function send(cmd,ms){const p=busy.then(()=>raw(cmd,ms));busy=p.catch(()=>{});return p.then(r=>{log('> '+cmd+'\n'+r.trim());return r})}
@@ -142,6 +143,26 @@ async function connect(){
   }
   if(!wr||!nt)throw new Error('No encuentro el canal serie del adaptador. ¿Es un ELM327 Bluetooth LE?');
   await nt.startNotifications();nt.addEventListener('characteristicvaluechanged',onData);
+  xmit=async d=>{for(let i=0;i<d.length;i+=20){const c=d.slice(i,i+20);wr.properties.writeWithoutResponse?await wr.writeValueWithoutResponse(c):await wr.writeValue(c)}};
+  await init();
+ }catch(e){status(e.message||String(e));log('ERR '+e)}
+}
+// Bluetooth clásico (SPP) vía Web Serial: el adaptador debe estar emparejado en Ajustes de Android
+async function connectSerial(){
+ if(!navigator.serial){$('nobt').hidden=false;status('este Chrome no admite Web Serial: actualízalo');return}
+ try{
+  status('elige el adaptador…');
+  port=await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP],filters:[{bluetoothServiceClassId:SPP}]});
+  await port.open({baudRate:38400});
+  writer=port.writable.getWriter();
+  xmit=d=>writer.write(d);
+  reader=port.readable.getReader();
+  (async()=>{try{while(true){const {value,done}=await reader.read();if(done)break;feed(dec.decode(value))}}catch(x){log('ERR '+x)}gone()})();
+  await init();
+ }catch(e){status(e.message||String(e));log('ERR '+e)}
+}
+async function init(){
+ {
   status('iniciando ELM327…');
   for(const c of['ATZ','ATE0','ATL0','ATS0','ATH0','ATAT1','ATSP0'])await send(c,c==='ATZ'?5000:2000);
   status('buscando protocolo (pon el contacto)…');
@@ -149,11 +170,11 @@ async function connect(){
   if(!/41\s*00/.test(r)){status('el coche no responde: ¿contacto puesto?');}
   const pr=await send('ATDPN');$('proto').textContent=({'3':'ISO 9141-2','4':'KWP2000 5 baud','5':'KWP2000 rápido','A3':'ISO 9141-2','A4':'KWP2000','A5':'KWP2000'})[pr.replace(/\W/g,'')]||pr.trim();
   status('conectado');
-  $('bc').disabled=true;$('bs').disabled=$('rd').disabled=$('cl').disabled=false;
+  $('bc').disabled=$('bk').disabled=true;$('bs').disabled=$('rd').disabled=$('cl').disabled=false;
   run=true;loop();
- }catch(e){status(e.message||String(e));log('ERR '+e)}
+ }
 }
-function gone(){run=false;status('desconectado');$('bc').disabled=false;$('bs').disabled=$('rd').disabled=$('cl').disabled=true}
+function gone(){run=false;status('desconectado');$('bc').disabled=$('bk').disabled=false;$('bs').disabled=$('rd').disabled=$('cl').disabled=true}
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function loop(){
@@ -195,12 +216,13 @@ async function clearDTC(){
 }
 
 $('bc').onclick=connect;
-$('bs').onclick=()=>{run=false;dev?.gatt?.disconnect()};
+$('bk').onclick=connectSerial;
+$('bs').onclick=async()=>{run=false;if(dev?.gatt?.connected)dev.gatt.disconnect();if(port){try{await reader?.cancel();reader?.releaseLock();writer?.releaseLock();await port.close()}catch(x){}port=null;gone()}};
 $('rd').onclick=readDTC;
 $('cl').onclick=()=>$('dlg').classList.add('on');
 $('ok').onclick=clearDTC;
 $('no').onclick=()=>$('dlg').classList.remove('on');
-if(!navigator.bluetooth)$('nobt').hidden=false;
+if(!navigator.bluetooth&&!navigator.serial)$('nobt').hidden=false;
 }
 </script>
 </body>
