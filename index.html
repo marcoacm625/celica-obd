@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Celica OBD</title>
+<meta name="theme-color" content="#0e0f12">
+<style>
+:root{--bg:#0e0f12;--card:#17191e;--ink:#f2f2f0;--dim:#9a9ca3;--red:#e8322b;--ok:#3ccf7a;--warn:#f2b632}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Roboto,sans-serif}
+header{padding:18px 16px 10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:3px solid var(--red)}
+h1{margin:0;font-size:28px;line-height:1.05;font-weight:800;letter-spacing:-.5px;flex:1}
+h1 span{color:var(--red)}
+button{font:inherit;font-weight:700;min-height:44px;padding:0 18px;border-radius:10px;border:0;background:var(--red);color:#fff}
+button.sec{background:#2a2d35;color:var(--ink)}
+button:disabled{opacity:.4}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#st{font-size:14px;color:var(--dim);padding:8px 16px}
+#st b{color:var(--ink)}
+main{padding:8px 16px 40px;max-width:900px;margin:auto}
+.big{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.g{background:var(--card);border-radius:14px;padding:12px 14px}
+.g .l{font-size:13px;color:var(--dim)}
+.g .v{font-size:34px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+.g .u{font-size:14px;color:var(--dim);font-weight:600;margin-left:4px}
+.big .v{font-size:52px}
+.bar{height:6px;background:#2a2d35;border-radius:3px;margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--red);transition:width .3s}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+h2{font-size:20px;margin:28px 0 10px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+#dtc{margin-top:12px}
+.code{background:var(--card);border-left:4px solid var(--warn);border-radius:8px;padding:10px 12px;margin-bottom:8px;font-weight:700;font-size:20px}
+.code small{display:block;font-weight:400;font-size:14px;color:var(--dim)}
+.none{color:var(--ok);font-weight:700}
+#log{background:#000;color:#8f8;font:12px/1.4 ui-monospace,monospace;padding:10px;border-radius:8px;max-height:220px;overflow:auto;white-space:pre-wrap}
+details summary{cursor:pointer;color:var(--dim);margin-top:24px;min-height:44px;display:flex;align-items:center}
+#dlg{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px}
+#dlg.on{display:flex}
+#dlg div{background:var(--card);padding:20px;border-radius:14px;max-width:360px}
+.warn{background:#2b2210;border:1px solid var(--warn);border-radius:10px;padding:12px;font-size:14px;margin:10px 0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<h1>Celica <span>T23</span> OBD</h1>
+<button id="bc">Conectar</button>
+<button id="bs" class="sec" disabled>Desconectar</button>
+</header>
+<div id="st">Estado: <b id="stt">sin conectar</b> · Protocolo: <b id="proto">—</b></div>
+<main>
+<div id="nobt" class="warn" hidden>Este navegador no admite Web Bluetooth. Abre la página en <b>Chrome para Android</b> desde una dirección https (por ejemplo, GitHub Pages).</div>
+
+<div class="big">
+ <div class="g"><div class="l">RPM</div><div class="v" id="rpm">—</div><div class="bar"><i id="rpmb"></i></div></div>
+ <div class="g"><div class="l">Velocidad</div><div class="v"><span id="spd">—</span><span class="u">km/h</span></div><div class="bar"><i id="spdb"></i></div></div>
+</div>
+<div class="grid" id="pids"></div>
+
+<h2>Códigos de avería</h2>
+<div class="row">
+ <button id="rd" class="sec" disabled>Leer códigos</button>
+ <button id="cl" class="sec" disabled>Borrar códigos</button>
+</div>
+<div id="dtc"></div>
+
+<details><summary>Registro de comunicación</summary><div id="log"></div></details>
+</main>
+
+<div id="dlg" role="dialog" aria-modal="true"><div>
+<p><b>¿Borrar los códigos de avería?</b></p>
+<p style="font-size:14px;color:var(--dim)">Se apaga el testigo de motor y se reinician los monitores de emisiones. Si la avería sigue, el código volverá. Hazlo con el contacto puesto y el motor parado.</p>
+<div class="row"><button id="ok">Borrar</button><button id="no" class="sec">Cancelar</button></div>
+</div></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+// PIDs secundarios
+const P=[
+ {id:'05',n:'Refrigerante',u:'°C',f:b=>b[0]-40},
+ {id:'0F',n:'Aire admisión',u:'°C',f:b=>b[0]-40},
+ {id:'04',n:'Carga motor',u:'%',f:b=>Math.round(b[0]*100/255)},
+ {id:'11',n:'Acelerador',u:'%',f:b=>Math.round(b[0]*100/255)},
+ {id:'10',n:'Caudal MAF',u:'g/s',f:b=>((b[0]*256+b[1])/100).toFixed(1)},
+ {id:'0E',n:'Avance',u:'°',f:b=>(b[0]/2-64).toFixed(1)},
+ {id:'06',n:'Fuel trim corto',u:'%',f:b=>((b[0]-128)*100/128).toFixed(1)},
+ {id:'07',n:'Fuel trim largo',u:'%',f:b=>((b[0]-128)*100/128).toFixed(1)},
+ {id:'RV',n:'Batería',u:'V'}
+];
+$('pids').innerHTML=P.map(p=>`<div class="g"><div class="l">${p.n}</div><div class="v"><span id="p${p.id}">—</span><span class="u">${p.u}</span></div></div>`).join('');
+
+// UUIDs habituales de adaptadores ELM327 BLE
+const SVCS=['0000fff0-0000-1000-8000-00805f9b34fb','0000ffe0-0000-1000-8000-00805f9b34fb','000018f0-0000-1000-8000-00805f9b34fb','e7810a71-73ae-499d-8c15-faa9aef0c3f2','0000ae30-0000-1000-8000-00805f9b34fb','0000beef-0000-1000-8000-00805f9b34fb'];
+let dev,wr,nt,buf='',pend=null,run=false,busy=Promise.resolve();
+const enc=new TextEncoder(),dec=new TextDecoder();
+function log(s){const l=$('log');l.textContent+=s+'\n';if(l.textContent.length>20000)l.textContent=l.textContent.slice(-15000);l.scrollTop=l.scrollHeight}
+function status(s){$('stt').textContent=s}
+
+function onData(e){
+ buf+=dec.decode(e.target.value);
+ const i=buf.indexOf('>');
+ if(i>=0&&pend){const r=buf.slice(0,i);buf=buf.slice(i+1);const p=pend;pend=null;p(r)}
+}
+function raw(cmd,ms=4000){
+ return new Promise(async res=>{
+  buf='';const t=setTimeout(()=>{if(pend){pend=null;res('TIMEOUT')}},ms);
+  pend=r=>{clearTimeout(t);res(r)};
+  const d=enc.encode(cmd+'\r');
+  for(let i=0;i<d.length;i+=20){const c=d.slice(i,i+20);
+   try{wr.properties.writeWithoutResponse?await wr.writeValueWithoutResponse(c):await wr.writeValue(c)}catch(x){log('ERR '+x)}}
+ });
+}
+function send(cmd,ms){const p=busy.then(()=>raw(cmd,ms));busy=p.catch(()=>{});return p.then(r=>{log('> '+cmd+'\n'+r.trim());return r})}
+
+function bytes(r,mode,pid){
+ const s=r.replace(/\s|SEARCHING\.\.\./g,'').toUpperCase();
+ const k=mode+pid,i=s.indexOf(k);
+ if(i<0)return null;
+ const h=s.slice(i+k.length).match(/.{2}/g)||[];
+ return h.map(x=>parseInt(x,16));
+}
+
+async function connect(){
+ if(!navigator.bluetooth){$('nobt').hidden=false;return}
+ try{
+  status('buscando…');
+  dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SVCS});
+  dev.addEventListener('gattserverdisconnected',gone);
+  status('conectando…');
+  const srv=await dev.gatt.connect();
+  wr=nt=null;
+  for(const u of SVCS){
+   let s;try{s=await srv.getPrimaryService(u)}catch{continue}
+   for(const c of await s.getCharacteristics()){
+    if(!nt&&(c.properties.notify||c.properties.indicate))nt=c;
+    if(!wr&&(c.properties.write||c.properties.writeWithoutResponse))wr=c;
+   }
+   if(wr&&nt)break;
+  }
+  if(!wr||!nt)throw new Error('No encuentro el canal serie del adaptador. ¿Es un ELM327 Bluetooth LE?');
+  await nt.startNotifications();nt.addEventListener('characteristicvaluechanged',onData);
+  status('iniciando ELM327…');
+  for(const c of['ATZ','ATE0','ATL0','ATS0','ATH0','ATAT1','ATSP0'])await send(c,c==='ATZ'?5000:2000);
+  status('buscando protocolo (pon el contacto)…');
+  const r=await send('0100',15000);
+  if(!/41\s*00/.test(r)){status('el coche no responde: ¿contacto puesto?');}
+  const pr=await send('ATDPN');$('proto').textContent=({'3':'ISO 9141-2','4':'KWP2000 5 baud','5':'KWP2000 rápido','A3':'ISO 9141-2','A4':'KWP2000','A5':'KWP2000'})[pr.replace(/\W/g,'')]||pr.trim();
+  status('conectado');
+  $('bc').disabled=true;$('bs').disabled=$('rd').disabled=$('cl').disabled=false;
+  run=true;loop();
+ }catch(e){status(e.message||String(e));log('ERR '+e)}
+}
+function gone(){run=false;status('desconectado');$('bc').disabled=false;$('bs').disabled=$('rd').disabled=$('cl').disabled=true}
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function loop(){
+ let n=0;
+ while(run){
+  let b=bytes(await send('010C'),'41','0C');
+  if(b&&b.length>=2){const v=Math.round((b[0]*256+b[1])/4);$('rpm').textContent=v;$('rpmb').style.width=Math.min(100,v/80)+'%'}
+  b=bytes(await send('010D'),'41','0D');
+  if(b){$('spd').textContent=b[0];$('spdb').style.width=Math.min(100,b[0]/2.2)+'%'}
+  // un PID secundario por vuelta para no frenar RPM y velocidad
+  const p=P[n++%P.length];if(!run)break;
+  if(p.id==='RV'){const r=await send('ATRV');const m=r.match(/[\d.]+/);if(m)$('pRV').textContent=m[0]}
+  else{const r=await send('01'+p.id);const bb=bytes(r,'41',p.id);$('p'+p.id).textContent=bb&&bb.length?p.f(bb):(/NODATA/.test(r.replace(/\s/g,''))?'n/d':'—')}
+  await sleep(50);
+ }
+}
+
+const SYS={P:'Motor / transmisión',C:'Chasis',B:'Carrocería',U:'Red'};
+async function readDTC(){
+ $('dtc').textContent='Leyendo…';
+ const r=await send('03',8000);
+ const codes=[];
+ for(const line of r.split(/[\r\n]+/)){
+  const s=line.replace(/\s/g,'').toUpperCase();
+  const i=s.indexOf('43');if(i<0)continue;
+  const h=s.slice(i+2).match(/.{4}/g)||[];
+  for(const w of h){if(w==='0000')continue;const a=parseInt(w.slice(0,2),16);
+   const c='PCBU'[a>>6]+((a>>4)&3)+w.slice(1,4);if(!codes.includes(c))codes.push(c)}
+ }
+ const box=$('dtc');box.innerHTML='';
+ if(!codes.length){box.innerHTML='<p class="none">Sin códigos de avería guardados.</p>';return}
+ for(const c of codes){const d=document.createElement('div');d.className='code';d.textContent=c;
+  const sm=document.createElement('small');sm.textContent=SYS[c[0]]+' · busca “'+c+' Toyota Celica” para el significado';d.append(sm);box.append(d)}
+}
+async function clearDTC(){
+ $('dlg').classList.remove('on');
+ const r=await send('04',8000);
+ $('dtc').innerHTML=/44/.test(r.replace(/\s/g,''))?'<p class="none">Códigos borrados.</p>':'<p>No se pudieron borrar (respuesta: '+r.replace(/[<>&]/g,'')+')</p>';
+}
+
+$('bc').onclick=connect;
+$('bs').onclick=()=>{run=false;dev?.gatt?.disconnect()};
+$('rd').onclick=readDTC;
+$('cl').onclick=()=>$('dlg').classList.add('on');
+$('ok').onclick=clearDTC;
+$('no').onclick=()=>$('dlg').classList.remove('on');
+if(!navigator.bluetooth)$('nobt').hidden=false;
+}
+</script>
+</body>
+</html>
